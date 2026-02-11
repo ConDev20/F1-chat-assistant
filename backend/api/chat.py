@@ -1,0 +1,84 @@
+from fastapi import APIRouter, HTTPException
+from typing import Dict, List
+import uuid
+from datetime import datetime
+
+from core.models import ChatRequest, ChatResponse, ChatMessage
+from core.llm_manager import llm_manager
+from core.prompts import F1_CHAT_SYSTEM_PROMPT
+
+router = APIRouter(prefix="/api/chat", tags=["chat"])
+
+# In-memory conversation storage (will add DB in Phase 2)
+conversations: Dict[str, List[ChatMessage]] = {}
+
+@router.post("/message", response_model=ChatResponse)
+async def send_message(request: ChatRequest):
+    """
+    Send a chat message and get AI response
+    """
+    try:
+        # Get or create conversation
+        conv_id = request.conversation_id or str(uuid.uuid4())
+        
+        if conv_id not in conversations:
+            conversations[conv_id] = []
+        
+        # Add user message to conversation
+        user_message = ChatMessage(
+            role="user",
+            content=request.message,
+            timestamp=datetime.now()
+        )
+        conversations[conv_id].append(user_message)
+        
+        # Get LLM response
+        llm_result = llm_manager.chat(
+            messages=conversations[conv_id],
+            system_prompt=F1_CHAT_SYSTEM_PROMPT
+        )
+        
+        # Add assistant response to conversation
+        assistant_message = ChatMessage(
+            role="assistant",
+            content=llm_result["response"],
+            timestamp=datetime.now()
+        )
+        conversations[conv_id].append(assistant_message)
+        
+        # Keep only last 10 messages to manage memory
+        if len(conversations[conv_id]) > 10:
+            conversations[conv_id] = conversations[conv_id][-10:]
+        
+        return ChatResponse(
+            response=llm_result["response"],
+            conversation_id=conv_id,
+            model_used=llm_result["model_used"],
+            tokens_used=llm_result.get("tokens_used")
+        )
+    
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+@router.delete("/conversation/{conversation_id}")
+async def clear_conversation(conversation_id: str):
+    """Clear a conversation history"""
+    if conversation_id in conversations:
+        del conversations[conversation_id]
+        return {"status": "success", "message": "Conversation cleared"}
+    return {"status": "not_found", "message": "Conversation not found"}
+
+@router.get("/conversations")
+async def list_conversations():
+    """List all active conversations"""
+    return {
+        "count": len(conversations),
+        "conversations": [
+            {
+                "id": conv_id,
+                "message_count": len(messages),
+                "last_updated": messages[-1].timestamp if messages else None
+            }
+            for conv_id, messages in conversations.items()
+        ]
+    }
