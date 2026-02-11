@@ -7,9 +7,25 @@ from core.models import ChatRequest, ChatResponse, ChatMessage
 from core.llm_manager import llm_manager
 from core.prompts import F1_CHAT_SYSTEM_PROMPT
 
+# Import RAG components
+try:
+    from rag.vectordb import VectorDB
+    from rag.retriever import DocumentRetriever
+    from config import get_settings
+    
+    settings = get_settings()
+    vectordb = VectorDB(persist_directory=settings.chroma_path)
+    retriever = DocumentRetriever(vectordb)
+    RAG_ENABLED = vectordb.get_stats()["total_documents"] > 0
+    print(f"🔍 RAG Status: {'Enabled' if RAG_ENABLED else 'Disabled (no documents)'}")
+except Exception as e:
+    print(f"⚠️ RAG not available: {e}")
+    RAG_ENABLED = False
+    retriever = None
+
 router = APIRouter(prefix="/api/chat", tags=["chat"])
 
-# In-memory conversation storage (will add DB in Phase 2)
+# In-memory conversation storage (will add DB in Phase 3)
 conversations: Dict[str, List[ChatMessage]] = {}
 
 @router.post("/message", response_model=ChatResponse)
@@ -32,10 +48,34 @@ async def send_message(request: ChatRequest):
         )
         conversations[conv_id].append(user_message)
         
+        # RAG: Retrieve relevant documents if available
+        sources = []
+        enhanced_prompt = F1_CHAT_SYSTEM_PROMPT
+        
+        if RAG_ENABLED and retriever:
+            # Check if query might benefit from RAG
+            rag_keywords = ["regulation", "rule", "2026", "technical", "article", "section", "fia"]
+            should_use_rag = any(keyword in request.message.lower() for keyword in rag_keywords)
+            
+            if should_use_rag:
+                # Retrieve relevant documents
+                relevant_docs = retriever.retrieve(
+                    query=request.message,
+                    n_results=3
+                )
+                
+                if relevant_docs:
+                    # Format context for LLM
+                    context = retriever.format_context(relevant_docs)
+                    enhanced_prompt = F1_CHAT_SYSTEM_PROMPT + "\n\n" + context
+                    
+                    # Track sources
+                    sources = [doc["metadata"].get("source", "Unknown") for doc in relevant_docs]
+        
         # Get LLM response
         llm_result = llm_manager.chat(
             messages=conversations[conv_id],
-            system_prompt=F1_CHAT_SYSTEM_PROMPT
+            system_prompt=enhanced_prompt
         )
         
         # Add assistant response to conversation
@@ -54,7 +94,8 @@ async def send_message(request: ChatRequest):
             response=llm_result["response"],
             conversation_id=conv_id,
             model_used=llm_result["model_used"],
-            tokens_used=llm_result.get("tokens_used")
+            tokens_used=llm_result.get("tokens_used"),
+            sources=sources if sources else None
         )
     
     except Exception as e:
@@ -82,3 +123,15 @@ async def list_conversations():
             for conv_id, messages in conversations.items()
         ]
     }
+
+@router.get("/rag/status")
+async def rag_status():
+    """Get RAG system status"""
+    if RAG_ENABLED and vectordb:
+        stats = vectordb.get_stats()
+        return {
+            "enabled": True,
+            "documents": stats["total_documents"],
+            "persist_directory": stats["persist_directory"]
+        }
+    return {"enabled": False, "reason": "No documents ingested"}

@@ -12,7 +12,6 @@ st.set_page_config(
 )
 
 
-# Custom CSS - Better colors
 st.markdown("""
     <style>
     /* Main background */
@@ -95,20 +94,6 @@ st.markdown("""
     /* Captions */
     .stCaption {
         color: #999999 !important;
-    }
-    
-    /* JSON viewer - dark background with green text (hacker style) */
-    [data-testid="stJson"] {
-        background-color: #0a0a0a !important;
-        color: #00ff00 !important;
-        border: 1px solid #333 !important;
-        padding: 10px !important;
-        border-radius: 5px !important;
-    }
-    
-    [data-testid="stJson"] pre {
-        color: #00ff00 !important;
-        background-color: #0a0a0a !important;
     }
     </style>
     """, unsafe_allow_html=True)
